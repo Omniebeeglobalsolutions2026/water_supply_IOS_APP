@@ -86,6 +86,7 @@ export default function MyProfileScreen({
 
   // Location search suggestions & GPS state
   const [addressSearchQuery, setAddressSearchQuery] = useState('');
+  const [selectedHubAddress, setSelectedHubAddress] = useState('');
   const [locationSuggestions, setLocationSuggestions] = useState([]);
   const [isSearchingLocation, setIsSearchingLocation] = useState(false);
   const [isLocating, setIsLocating] = useState(false);
@@ -127,11 +128,18 @@ export default function MyProfileScreen({
         if (profile.location?.address) {
           setBusinessAddress(profile.location.address);
           setAddressSearchQuery(profile.location.address);
+          setSelectedHubAddress(profile.location.address);
         }
-        if (profile.location?.latitude && profile.location?.longitude) {
+        const locCoords = profile.location?.coordinates;
+        if (Array.isArray(locCoords) && locCoords.length === 2 && Number.isFinite(Number(locCoords[0])) && Number.isFinite(Number(locCoords[1]))) {
           setBusinessCoordinates({
-            latitude: profile.location.latitude,
-            longitude: profile.location.longitude,
+            latitude: Number(locCoords[1]),
+            longitude: Number(locCoords[0]),
+          });
+        } else if (Number.isFinite(Number(profile.location?.latitude)) && Number.isFinite(Number(profile.location?.longitude))) {
+          setBusinessCoordinates({
+            latitude: Number(profile.location.latitude),
+            longitude: Number(profile.location.longitude),
           });
         }
         if (Array.isArray(profile.inventory)) setInventory(profile.inventory);
@@ -156,7 +164,7 @@ export default function MyProfileScreen({
     }
 
     const query = (addressSearchQuery || '').trim();
-    if (query.length < 3 || query === businessAddress) {
+    if (query.length < 3 || query === selectedHubAddress) {
       setLocationSuggestions([]);
       setIsSearchingLocation(false);
       return;
@@ -191,7 +199,7 @@ export default function MyProfileScreen({
       active = false;
       clearTimeout(timer);
     };
-  }, [addressSearchQuery, isEditing, isVendor, businessAddress]);
+  }, [addressSearchQuery, isEditing, isVendor, selectedHubAddress]);
 
   // Use Current GPS Location handler
   const handleUseCurrentLocation = async () => {
@@ -243,8 +251,9 @@ export default function MyProfileScreen({
       const resolved = await resolveAddressFromCoords(latitude, longitude);
       setBusinessAddress(resolved);
       setAddressSearchQuery(resolved);
+      setSelectedHubAddress(resolved);
       setLocationSuggestions([]);
-      setToastMessage('Operating hub updated from current location!');
+      setToastMessage('Operating hub detected from GPS! Tap Save to apply.');
       setToastType('success');
     } catch (err) {
       setToastMessage(err.message || 'Unable to get current location');
@@ -258,6 +267,7 @@ export default function MyProfileScreen({
     const address = item.display_name || item.name || '';
     setBusinessAddress(address);
     setAddressSearchQuery(address);
+    setSelectedHubAddress(address);
     if (item.lat && item.lon) {
       setBusinessCoordinates({
         latitude: parseFloat(item.lat),
@@ -355,14 +365,46 @@ export default function MyProfileScreen({
       }
 
       if (isVendor && businessAddress.trim()) {
-        try {
-          await vendorApi.updateLocation({
-            address: businessAddress.trim(),
-            ...(businessCoordinates || {}),
-          });
-        } catch (locErr) {
-          console.warn('Could not update vendor location:', locErr.message);
+        let coordsToSave = businessCoordinates;
+        const trimmedAddress = businessAddress.trim();
+        if (!coordsToSave || !Number.isFinite(coordsToSave.latitude) || !Number.isFinite(coordsToSave.longitude)) {
+          try {
+            const res = await fetch(
+              `https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&q=${encodeURIComponent(trimmedAddress)}`,
+              {
+                headers: {
+                  'Accept-Language': 'en',
+                  'User-Agent': 'BHAGIRA-WaterApp/1.0 (contact: support@bhagira.com)',
+                },
+              }
+            );
+            if (res.ok) {
+              const geoResults = await res.json();
+              if (Array.isArray(geoResults) && geoResults[0]?.lat && geoResults[0]?.lon) {
+                coordsToSave = {
+                  latitude: parseFloat(geoResults[0].lat),
+                  longitude: parseFloat(geoResults[0].lon),
+                };
+                setBusinessCoordinates(coordsToSave);
+              }
+            }
+          } catch {}
         }
+
+        if (!coordsToSave || !Number.isFinite(coordsToSave.latitude) || !Number.isFinite(coordsToSave.longitude)) {
+          setToastMessage('Please pick a business address from the suggestions or tap Use Current Location.');
+          setToastType('error');
+          setIsSaving(false);
+          return;
+        }
+
+        const savedLoc = await vendorApi.updateLocation({
+          address: trimmedAddress,
+          latitude: coordsToSave.latitude,
+          longitude: coordsToSave.longitude,
+        });
+        setVendorProfile((prev) => ({ ...(prev || {}), location: savedLoc }));
+        setSelectedHubAddress(trimmedAddress);
       }
 
       if (onUpdateUser && updated) {
@@ -389,6 +431,16 @@ export default function MyProfileScreen({
       const addr = vendorProfile?.location?.address || '';
       setBusinessAddress(addr);
       setAddressSearchQuery(addr);
+      setSelectedHubAddress(addr);
+      const locCoords = vendorProfile?.location?.coordinates;
+      if (Array.isArray(locCoords) && locCoords.length === 2) {
+        setBusinessCoordinates({ latitude: Number(locCoords[1]), longitude: Number(locCoords[0]) });
+      } else if (vendorProfile?.location?.latitude && vendorProfile?.location?.longitude) {
+        setBusinessCoordinates({
+          latitude: Number(vendorProfile.location.latitude),
+          longitude: Number(vendorProfile.location.longitude),
+        });
+      }
       setLocationSuggestions([]);
     }
     setIsEditing(false);
@@ -724,21 +776,25 @@ export default function MyProfileScreen({
                             />
                             <TextInput
                               style={styles.textInput}
-                              value={addressSearchQuery || businessAddress}
+                              value={addressSearchQuery}
                               onChangeText={(text) => {
                                 setBusinessAddress(text);
                                 setAddressSearchQuery(text);
+                                setSelectedHubAddress('');
+                                setBusinessCoordinates(null);
                               }}
                               placeholder="Search area, landmark or street..."
                               placeholderTextColor="#94A3B8"
                             />
                             {isSearchingLocation ? (
                               <ActivityIndicator size="small" color="#0284C7" />
-                            ) : (addressSearchQuery || businessAddress) ? (
+                            ) : addressSearchQuery ? (
                               <Pressable
                                 onPress={() => {
                                   setBusinessAddress('');
                                   setAddressSearchQuery('');
+                                  setSelectedHubAddress('');
+                                  setBusinessCoordinates(null);
                                   setLocationSuggestions([]);
                                 }}
                                 hitSlop={8}
@@ -781,16 +837,43 @@ export default function MyProfileScreen({
                         {businessAddress ? (
                           <View style={styles.selectedAddressPreview}>
                             <Ionicons
-                              name="checkmark-circle"
+                              name={businessCoordinates ? 'checkmark-circle' : 'alert-circle'}
                               size={16}
-                              color="#10B981"
+                              color={businessCoordinates ? '#10B981' : '#D97706'}
                               style={{ marginRight: 6, marginTop: 1 }}
                             />
                             <Text style={styles.selectedAddressPreviewText} numberOfLines={2}>
-                              Selected: {businessAddress}
+                              {businessCoordinates
+                                ? `Selected: ${businessAddress}`
+                                : `Typed: ${businessAddress} (Pick a suggestion or use GPS)`}
                             </Text>
                           </View>
                         ) : null}
+
+                        <View style={[styles.editActionRow, { marginTop: 12 }]}>
+                          <Pressable
+                            style={styles.cancelBtn}
+                            onPress={handleCancelEdit}
+                            disabled={isSaving}
+                          >
+                            <Text style={styles.cancelBtnText}>Cancel</Text>
+                          </Pressable>
+
+                          <Pressable
+                            style={[styles.saveBtn, isSaving && { opacity: 0.75 }]}
+                            onPress={handleSaveProfile}
+                            disabled={isSaving}
+                          >
+                            {isSaving ? (
+                              <ActivityIndicator size="small" color="#FFFFFF" />
+                            ) : (
+                              <>
+                                <Ionicons name="checkmark-sharp" size={17} color="#FFFFFF" style={{ marginRight: 5 }} />
+                                <Text style={styles.saveBtnText}>Save Hub Location</Text>
+                              </>
+                            )}
+                          </Pressable>
+                        </View>
                       </View>
                     ) : (
                       <View style={styles.hubCard}>

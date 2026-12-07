@@ -341,3 +341,68 @@ test('earnings distinguish completed orders from actual paid settlements', async
   assert.equal(dashboard.pendingSettlement, 0);
   assert.equal(dashboard.orders.length, 2);
 });
+
+
+test('nearby search shows remaining vendor tankers when another vendor turns workMode off', async () => {
+  const vendorsDb = [
+    {
+      vendorId: 'vendor-1',
+      vendorName: 'Vendor One',
+      workMode: true,
+      distanceKm: 1.5,
+      tank: { id: 'v1-1000', name: '1,000 L Tanker', capacityLiters: 1000, price: 1500 },
+    },
+    {
+      vendorId: 'vendor-1',
+      vendorName: 'Vendor One',
+      workMode: true,
+      distanceKm: 1.5,
+      tank: { id: 'v1-5000', name: '5,000 L Tanker', capacityLiters: 5000, price: 2500 },
+    },
+    {
+      vendorId: 'vendor-2',
+      vendorName: 'Vendor Two',
+      workMode: true,
+      distanceKm: 2.0,
+      tank: { id: 'v2-1000', name: '1,000 L Tanker', capacityLiters: 1000, price: 1200 },
+    },
+    {
+      vendorId: 'vendor-2',
+      vendorName: 'Vendor Two',
+      workMode: true,
+      distanceKm: 2.0,
+      tank: { id: 'v2-2000', name: '2,000 L Tanker', capacityLiters: 2000, price: 1800 },
+    },
+  ];
+  const service = createVendorService({
+    users: {
+      aggregate: async (pipeline) => {
+        const workModeFilter = pipeline[0].$geoNear.query.workMode;
+        assert.deepEqual(workModeFilter, { $ne: false });
+        return vendorsDb.filter((item) => item.workMode !== false);
+      },
+    },
+    settings: {
+      findOne() {
+        return { select: () => ({ lean: async () => null }) };
+      },
+    },
+  });
+
+  // Both online: shows 1000L @ highest price (1500), 2000L @ 1800, 5000L @ 2500
+  const allOffers = await service.findNearby({ latitude: 17.48, longitude: 78.41 });
+  assert.deepEqual(
+    allOffers.map((offer) => [offer.capacityLiters, offer.displayedPrice, offer.vendors.length]),
+    [[1000, 1500, 2], [2000, 1800, 1], [5000, 2500, 1]]
+  );
+
+  // Vendor One turns off orders: Vendor Two's 1000L (1200) and 2000L (1800) remain visible
+  vendorsDb.forEach((item) => {
+    if (item.vendorId === 'vendor-1') item.workMode = false;
+  });
+  const remainingOffers = await service.findNearby({ latitude: 17.48, longitude: 78.41 });
+  assert.deepEqual(
+    remainingOffers.map((offer) => [offer.capacityLiters, offer.displayedPrice, offer.vendors.map((v) => v.vendorId)]),
+    [[1000, 1200, ['vendor-2']], [2000, 1800, ['vendor-2']]]
+  );
+});

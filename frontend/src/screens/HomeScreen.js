@@ -3,6 +3,7 @@ import { Ionicons } from '@expo/vector-icons';
 import * as Location from 'expo-location';
 import {
   ActivityIndicator,
+  AppState,
   Image,
   ImageBackground,
   Modal,
@@ -360,21 +361,49 @@ export default function HomeScreen({
       return () => { isMounted = false; };
     }
 
-    setIsLoadingOffers(true);
-    setNearbyOffers([]);
-    setOffersError('');
-    vendorApi.nearbyOffers({
-      latitude: deliveryLocation.latitude,
-      longitude: deliveryLocation.longitude,
-    }).then((offers) => {
-      if (isMounted) setNearbyOffers(offers);
-    }).catch((error) => {
-      if (isMounted) setOffersError(error.message || 'Unable to load nearby tank offers.');
-    }).finally(() => {
-      if (isMounted) setIsLoadingOffers(false);
+    const fetchOffers = async ({ silent = false } = {}) => {
+      if (!silent) {
+        setIsLoadingOffers(true);
+        setNearbyOffers([]);
+        setOffersError('');
+      }
+      try {
+        const offers = await vendorApi.nearbyOffers({
+          latitude: deliveryLocation.latitude,
+          longitude: deliveryLocation.longitude,
+        });
+        if (isMounted) {
+          setNearbyOffers(offers);
+          setOffersError('');
+        }
+      } catch (error) {
+        if (isMounted && !silent) {
+          setOffersError(error.message || 'Unable to load nearby tank offers.');
+        }
+      } finally {
+        if (isMounted && !silent) {
+          setIsLoadingOffers(false);
+        }
+      }
+    };
+
+    fetchOffers({ silent: false });
+
+    const intervalId = setInterval(() => {
+      fetchOffers({ silent: true });
+    }, 15000);
+
+    const appStateSub = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'active') {
+        fetchOffers({ silent: true });
+      }
     });
 
-    return () => { isMounted = false; };
+    return () => {
+      isMounted = false;
+      clearInterval(intervalId);
+      appStateSub?.remove?.();
+    };
   }, [deliveryLocation?.latitude, deliveryLocation?.longitude]);
 
   useEffect(() => {

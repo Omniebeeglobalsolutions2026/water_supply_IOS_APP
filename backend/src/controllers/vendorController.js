@@ -32,7 +32,17 @@ const getProfile = asyncHandler(async (req, res) => {
       radiusKm: vendor.vendorRadiusKm || null,
       serviceType: vendor.vendorServiceType || null,
       bankDetails: vendor.bankDetails || {},
-      location: vendor.vendorLocation || null,
+      location: vendor.vendorLocation
+        ? {
+            ...vendor.vendorLocation,
+            ...(Array.isArray(vendor.vendorLocation.coordinates) && vendor.vendorLocation.coordinates.length === 2
+              ? {
+                  longitude: vendor.vendorLocation.coordinates[0],
+                  latitude: vendor.vendorLocation.coordinates[1],
+                }
+              : {}),
+          }
+        : null,
       inventory: formatInventory(vendor.inventory),
     },
   });

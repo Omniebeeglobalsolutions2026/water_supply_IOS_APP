@@ -492,8 +492,11 @@ export default function BookingScreen({
   const tankOffersCapacity = tankOffers.find((offer) => (
     Number(offer.capacityLiters) === Number(activeOffer?.capacityLiters || activeOffer?.tank?.capacityLiters)
   ));
+  const offersLoadedForLocation = !isLoadingTankOffers && !tankOffersError && Boolean(
+    deliveryLocation && Number.isFinite(deliveryLocation.latitude) && Number.isFinite(deliveryLocation.longitude)
+  );
   const selectedVariant = tankOffersCapacity
-    || (activeOffer?.displayedPrice !== undefined ? activeOffer : null);
+    || (!offersLoadedForLocation && activeOffer?.displayedPrice !== undefined ? activeOffer : null);
 
   useEffect(() => {
     if (chosenOffer || tankOffers.length === 0) return;

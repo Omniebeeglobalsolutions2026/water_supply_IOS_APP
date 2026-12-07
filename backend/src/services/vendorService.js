@@ -358,7 +358,10 @@ function createVendorService({
         displayedPrice: candidate.price,
         vendors: [],
       };
-      existingVariant.displayedPrice = Math.max(existingVariant.displayedPrice, candidate.price);
+      if (candidate.price > existingVariant.displayedPrice) {
+        existingVariant.displayedPrice = candidate.price;
+        existingVariant.name = candidate.tankName;
+      }
       existingVariant.vendors.push(candidate);
       variants.set(candidate.capacityLiters, existingVariant);
     }

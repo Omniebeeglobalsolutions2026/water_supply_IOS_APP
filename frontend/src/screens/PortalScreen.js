@@ -487,10 +487,11 @@ export default function PortalScreen({
     setVendorDataError('');
     setVendorDataMessage('');
     try {
-      await vendorApi.updateLocation({
+      const savedLocation = await vendorApi.updateLocation({
         address: locationQuery.trim(),
         ...locationCoordinates,
       });
+      setVendorProfile((prev) => ({ ...(prev || {}), location: savedLocation }));
       setVendorDataMessage('Business location saved and visible to nearby customers.');
     } catch (error) {
       setVendorDataError(error.message || 'Unable to save the business location.');
@@ -920,9 +921,31 @@ export default function PortalScreen({
     if (activeVendorTab === 'overview') {
       const incomingOrders = vendorOrders.filter((order) => ['pending', 'waiting_for_vendor'].includes(order.status));
       const activeDeliveries = vendorOrders.filter((order) => order.status === 'approved');
+      const missingVendorLocation = Boolean(
+        vendorProfile && !(Array.isArray(vendorProfile.location?.coordinates) && vendorProfile.location.coordinates.length === 2)
+      );
 
       return (
         <View style={styles.overviewContainer}>
+          {missingVendorLocation ? (
+            <View style={styles.missingLocationBanner}>
+              <Ionicons name="warning" size={20} color="#B45309" style={{ marginRight: 10, marginTop: 2 }} />
+              <View style={{ flex: 1 }}>
+                <Text style={styles.missingLocationTitle}>Dispatch Location Required</Text>
+                <Text style={styles.missingLocationSub}>
+                  Set your business location so nearby customers can see your tankers and place orders.
+                </Text>
+                <Pressable
+                  style={styles.missingLocationBtn}
+                  onPress={() => onVendorTabChange?.('profile')}
+                >
+                  <Ionicons name="location" size={14} color="#FFFFFF" style={{ marginRight: 5 }} />
+                  <Text style={styles.missingLocationBtnText}>Set Business Location</Text>
+                </Pressable>
+              </View>
+            </View>
+          ) : null}
+
           {/* Work Mode Toggle Card */}
           <View style={styles.workModeCardNew}>
             <View style={styles.workModeInfoCol}>
@@ -1274,9 +1297,31 @@ export default function PortalScreen({
     if (activeVendorTab === 'inventory') {
       const availableCount = inventory.filter((tank) => tank.available !== false).length;
       const unavailableCount = inventory.filter((tank) => tank.available === false).length;
+      const missingVendorLocation = Boolean(
+        vendorProfile && !(Array.isArray(vendorProfile.location?.coordinates) && vendorProfile.location.coordinates.length === 2)
+      );
 
       return (
         <View>
+          {missingVendorLocation ? (
+            <View style={styles.missingLocationBanner}>
+              <Ionicons name="warning" size={20} color="#B45309" style={{ marginRight: 10, marginTop: 2 }} />
+              <View style={{ flex: 1 }}>
+                <Text style={styles.missingLocationTitle}>Dispatch Location Required</Text>
+                <Text style={styles.missingLocationSub}>
+                  Your tankers are hidden from customers until you set your business location.
+                </Text>
+                <Pressable
+                  style={styles.missingLocationBtn}
+                  onPress={() => onVendorTabChange?.('profile')}
+                >
+                  <Ionicons name="location" size={14} color="#FFFFFF" style={{ marginRight: 5 }} />
+                  <Text style={styles.missingLocationBtnText}>Set Business Location</Text>
+                </Pressable>
+              </View>
+            </View>
+          ) : null}
+
           {/* Header Card with Fleet Overview and Add Button */}
           <View style={styles.inventoryHeaderCard}>
             <View style={styles.inventoryTitleRow}>
@@ -5392,5 +5437,43 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontWeight: '700',
     color: '#0751A8',
+  },
+  missingLocationBanner: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    backgroundColor: '#FFFBEB',
+    borderWidth: 1,
+    borderColor: '#FCD34D',
+    borderRadius: 16,
+    padding: 14,
+    marginBottom: 14,
+  },
+  missingLocationTitle: {
+    ...TYPOGRAPHY.cardTitle,
+    fontSize: 14,
+    color: '#92400E',
+    marginBottom: 3,
+  },
+  missingLocationSub: {
+    ...TYPOGRAPHY.caption,
+    fontSize: 12,
+    lineHeight: 17,
+    color: '#B45309',
+    marginBottom: 10,
+  },
+  missingLocationBtn: {
+    alignSelf: 'flex-start',
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#D97706',
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 10,
+  },
+  missingLocationBtnText: {
+    ...TYPOGRAPHY.buttonSmall,
+    fontSize: 12,
+    color: '#FFFFFF',
+    fontWeight: '700',
   },
 });
