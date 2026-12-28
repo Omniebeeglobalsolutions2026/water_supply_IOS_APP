@@ -9,6 +9,7 @@ const authRoutes = require('./routes/authRoutes');
 const adminRoutes = require('./routes/adminRoutes');
 const vendorRoutes = require('./routes/vendorRoutes');
 const paymentRoutes = require('./routes/paymentRoutes');
+const locationRoutes = require('./routes/locationRoutes');
 const requestLogger = require('./middleware/requestLogger');
 const errorHandler = require('./middleware/errorHandler');
 
@@ -69,6 +70,7 @@ function createApp() {
   app.use('/api/auth', authLimiter, authRoutes);
   app.use('/api/payments/razorpay/webhook', express.raw({ type: 'application/json', limit: '20kb' }));
   app.use('/api/payments', paymentLimiter, paymentRoutes);
+  app.use('/api/location', locationRoutes);
   app.use('/api', vendorRoutes);
   app.use('/api/admin', adminRoutes);
   app.use((req, res) => res.status(404).json({ message: 'Route not found.', requestId: req.id }));

@@ -1,6 +1,8 @@
 import { Platform } from 'react-native';
 import * as Location from 'expo-location';
 
+const API_BASE_URL = process.env.EXPO_PUBLIC_API_URL || 'https://water-supply-backend-1ean.onrender.com/api';
+
 const NOMINATIM_HEADERS = Platform.OS === 'web'
   ? { 'Accept-Language': 'en' }
   : {
@@ -9,10 +11,10 @@ const NOMINATIM_HEADERS = Platform.OS === 'web'
     };
 
 export function formatAddress(address = {}) {
-  const street = address.road || address.pedestrian || address.residential || address.footway;
-  const houseAndStreet = street ? [address.house_number, street].filter(Boolean).join(', ') : null;
-  const locality = address.neighbourhood || address.suburb || address.quarter;
-  const city = address.city || address.town || address.village || address.municipality;
+  const street = address.road || address.pedestrian || address.residential || address.footway || address.street;
+  const houseAndStreet = street ? [address.house_number || address.housenumber, street].filter(Boolean).join(', ') : null;
+  const locality = address.neighbourhood || address.suburb || address.quarter || address.locality || address.district;
+  const city = address.city || address.town || address.village || address.municipality || address.county;
   return [...new Set([
     houseAndStreet,
     locality,
@@ -22,6 +24,36 @@ export function formatAddress(address = {}) {
     address.state,
     address.country,
   ].filter(Boolean))].join(', ');
+}
+
+function normalizePhotonFeature(feature, index = 0) {
+  const props = feature?.properties || {};
+  const coords = feature?.geometry?.coordinates || [];
+  const lon = Number(coords[0]);
+  const lat = Number(coords[1]);
+  if (!Number.isFinite(lat) || !Number.isFinite(lon)) return null;
+
+  const address = {
+    house_number: props.housenumber || undefined,
+    road: props.street || undefined,
+    neighbourhood: props.locality || props.district || undefined,
+    suburb: props.suburb || props.district || undefined,
+    city: props.city || props.county || props.state || undefined,
+    postcode: props.postcode || undefined,
+    state: props.state || undefined,
+    country: props.country || undefined,
+  };
+  const formatted = [props.name, formatAddress(address)].filter(Boolean);
+  const displayName = [...new Set(formatted)].join(', ') || `${lat.toFixed(4)}, ${lon.toFixed(4)}`;
+
+  return {
+    place_id: `photon_${props.osm_id || index}_${lat.toFixed(5)}_${lon.toFixed(5)}`,
+    lat: String(lat),
+    lon: String(lon),
+    name: props.name || address.suburb || address.city || displayName.split(',')[0],
+    display_name: displayName,
+    address,
+  };
 }
 
 function withTimeout(promise, ms, message) {
@@ -169,6 +201,31 @@ export async function reverseGeocodeCoords(latitude, longitude) {
     } catch {}
   }
 
+  // Primary: Backend proxy (CORS-safe on Web, rate-limit cached, Nominatim + Photon fallback)
+  try {
+    const response = await fetch(
+      `${API_BASE_URL}/location/reverse?latitude=${encodeURIComponent(latitude)}&longitude=${encodeURIComponent(longitude)}`
+    );
+    if (response.ok) {
+      const data = await response.json();
+      const resolved = data?.address || data?.display_name;
+      if (resolved) return resolved;
+    }
+  } catch {}
+
+  // Secondary fallback: Photon reverse (CORS enabled)
+  try {
+    const res = await fetch(
+      `https://photon.komoot.io/reverse?lat=${encodeURIComponent(latitude)}&lon=${encodeURIComponent(longitude)}`
+    );
+    if (res.ok) {
+      const payload = await res.json();
+      const first = Array.isArray(payload?.features) ? normalizePhotonFeature(payload.features[0], 0) : null;
+      if (first?.display_name) return first.display_name;
+    }
+  } catch {}
+
+  // Tertiary fallback: Direct Nominatim
   try {
     const response = await fetch(
       `https://nominatim.openstreetmap.org/reverse?format=jsonv2&addressdetails=1&zoom=18&lat=${encodeURIComponent(latitude)}&lon=${encodeURIComponent(longitude)}`,
@@ -185,6 +242,33 @@ export async function reverseGeocodeCoords(latitude, longitude) {
 }
 
 export async function searchAddresses(query) {
+  // Primary: Backend proxy (CORS-safe on Web, cached, Nominatim + Photon fallback)
+  try {
+    const response = await fetch(`${API_BASE_URL}/location/search?q=${encodeURIComponent(query)}`);
+    if (response.ok) {
+      const payload = await response.json();
+      if (Array.isArray(payload?.results)) {
+        return payload.results;
+      }
+    }
+  } catch {}
+
+  // Fallback 1: Photon API (supports CORS cleanly on Web)
+  try {
+    const params = new URLSearchParams({
+      q: query,
+      limit: '5',
+      lang: 'en',
+    });
+    const photonRes = await fetch(`https://photon.komoot.io/api/?${params}`);
+    if (photonRes.ok) {
+      const payload = await photonRes.json();
+      const features = Array.isArray(payload?.features) ? payload.features : [];
+      return features.map(normalizePhotonFeature).filter(Boolean);
+    }
+  } catch {}
+
+  // Fallback 2: Direct Nominatim (mainly for native)
   const params = new URLSearchParams({
     format: 'jsonv2',
     addressdetails: '1',
