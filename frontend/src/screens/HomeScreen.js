@@ -21,6 +21,12 @@ import Toast from '../components/Toast';
 import PullToRefreshScrollView from '../components/PullToRefreshScrollView';
 import NotificationCenterModal from '../components/NotificationCenterModal';
 import { getStoredNotifications, triggerHaptic } from '../utils/mobileNotifications';
+import {
+  formatAddress,
+  getCurrentDeviceCoordinates,
+  reverseGeocodeCoords,
+  searchAddresses,
+} from '../utils/locationHelper';
 import { vendorApi } from '../authApi';
 import { TYPOGRAPHY, fontFamilies } from '../theme/typography';
 
@@ -73,21 +79,7 @@ function getSortedOffers(offers) {
   return [...offers].sort((a, b) => Number(a.capacityLiters) - Number(b.capacityLiters));
 }
 
-function formatAddress(address = {}) {
-  const street = address.road || address.pedestrian || address.residential || address.footway;
-  const houseAndStreet = street ? [address.house_number, street].filter(Boolean).join(', ') : null;
-  const locality = address.neighbourhood || address.suburb || address.quarter;
-  const city = address.city || address.town || address.village || address.municipality;
-  return [...new Set([
-    houseAndStreet,
-    locality,
-    address.suburb,
-    city,
-    address.postcode,
-    address.state,
-    address.country,
-  ].filter(Boolean))].join(', ');
-}
+
 
 function getPrimaryArea(addressString) {
   if (!addressString) return '';
@@ -123,52 +115,7 @@ function splitLocationDisplay(addressString, isLoading) {
   return { title: parts[0], subtitle: parts.slice(1).join(', ') };
 }
 
-async function resolveAddressFromCoords(latitude, longitude) {
-  // 1. Try native expo-location reverse geocoding first (uses Android Google Play Services)
-  try {
-    const nativeResults = await Location.reverseGeocodeAsync({ latitude, longitude });
-    if (Array.isArray(nativeResults) && nativeResults.length > 0) {
-      const item = nativeResults[0];
-      const addressParts = [
-        item.name && item.name !== item.street ? item.name : null,
-        item.street,
-        item.subregion || item.district || item.city,
-        item.city && item.city !== (item.subregion || item.district) ? item.city : null,
-        item.region,
-        item.postalCode,
-      ].filter(Boolean);
-      const built = [...new Set(addressParts)].join(', ');
-      if (built && built.length > 3) {
-        return built;
-      }
-    }
-  } catch (err) {
-    console.warn('Native reverseGeocode error:', err);
-  }
 
-  // 2. Fallback to OpenStreetMap Nominatim with required User-Agent
-  try {
-    const response = await fetch(
-      `https://nominatim.openstreetmap.org/reverse?format=jsonv2&addressdetails=1&zoom=18&lat=${encodeURIComponent(latitude)}&lon=${encodeURIComponent(longitude)}`,
-      {
-        headers: {
-          'Accept-Language': 'en',
-          'User-Agent': 'BHAGIRA-WaterApp/1.0 (contact: support@bhagira.com)',
-        },
-      }
-    );
-    if (response.ok) {
-      const result = await response.json();
-      const formatted = formatAddress(result.address) || result.display_name;
-      if (formatted) return formatted;
-    }
-  } catch (err) {
-    console.warn('Nominatim reverse geocode error:', err);
-  }
-
-  // 3. Fallback to formatted coordinates so address is NEVER empty
-  return `Location (${latitude.toFixed(4)}, ${longitude.toFixed(4)})`;
-}
 
 export default function HomeScreen({
   setActiveScreen,
@@ -243,82 +190,43 @@ export default function HomeScreen({
   };
   const locationDisplay = splitLocationDisplay(deliveryLocation?.address, isLoadingLocation);
 
-  useEffect(() => {
-    let isMounted = true;
+  const detectCurrentLocation = async ({ closeModalOnSuccess = false } = {}) => {
     const selectionVersion = locationSelectionVersion.current;
+    setIsLoadingLocation(true);
+    setLocationError('');
+    try {
+      const coords = await getCurrentDeviceCoordinates();
+      if (locationSelectionVersion.current !== selectionVersion) return;
 
-    const getCurrentLocation = async () => {
-      if (locationAttempt === 0 && deliveryLocation?.address && Number.isFinite(deliveryLocation.latitude)) {
-        setIsLoadingLocation(false);
-        return;
+      const coordinates = {
+        latitude: coords.latitude,
+        longitude: coords.longitude,
+        accuracy: coords.accuracy,
+      };
+
+      setIsLoadingAddress(true);
+      const resolvedAddress = await reverseGeocodeCoords(coords.latitude, coords.longitude);
+      if (locationSelectionVersion.current !== selectionVersion) return;
+
+      setDeliveryLocation({
+        ...coordinates,
+        address: resolvedAddress,
+        source: 'gps',
+      });
+      setAddressError(false);
+      setLocationError('');
+      if (closeModalOnSuccess) {
+        setShowLocationModal(false);
       }
 
-      setIsLoadingLocation(true);
-      setLocationError('');
-
-      try {
-        const permission = await Location.requestForegroundPermissionsAsync();
-        if (!permission.granted) {
-          throw new Error(
-            Platform.OS === 'web'
-              ? 'Location is blocked for this site. Open site permissions beside your address bar, set Location to Allow, then retry.'
-              : 'Location permission is required to detect nearby water tankers. Please enable location permission for BHAGIRA in your device settings.'
-          );
-        }
-
-        try {
-          const servicesEnabled = await Location.hasServicesEnabledAsync();
-          if (!servicesEnabled) {
-            await Location.enableNetworkProviderAsync();
-          }
-        } catch {}
-
-        // 1. Check last known cached position first for instantaneous response
-        let coords = null;
-        try {
-          const lastKnown = await Location.getLastKnownPositionAsync({});
-          if (lastKnown?.coords && Number.isFinite(lastKnown.coords.latitude)) {
-            coords = lastKnown.coords;
-          }
-        } catch {}
-
-        // 2. If no cached position, get current position with Balanced accuracy (fast & reliable)
-        if (!coords) {
-          const currentLocation = await Location.getCurrentPositionAsync({
-            accuracy: Location.Accuracy.Balanced,
-          });
-          coords = currentLocation.coords;
-        }
-
-        if (!isMounted || locationSelectionVersion.current !== selectionVersion) return;
-
-        const coordinates = {
-          latitude: coords.latitude,
-          longitude: coords.longitude,
-          accuracy: coords.accuracy,
-        };
-
-        // Immediately resolve human-readable address using native Geocoder
-        setIsLoadingAddress(true);
-        const resolvedAddress = await resolveAddressFromCoords(coords.latitude, coords.longitude);
-
-        if (!isMounted || locationSelectionVersion.current !== selectionVersion) return;
-
-        setDeliveryLocation({
-          ...coordinates,
-          address: resolvedAddress,
-          source: 'gps',
-        });
-        setAddressError(false);
-
-        // In the background, optionally refine with High accuracy if possible
+      if (Platform.OS !== 'web') {
         Location.getCurrentPositionAsync({
           accuracy: Location.Accuracy.High,
         }).then(async (fresh) => {
-          if (!isMounted || locationSelectionVersion.current !== selectionVersion) return;
+          if (locationSelectionVersion.current !== selectionVersion) return;
           if (fresh?.coords && Number.isFinite(fresh.coords.latitude)) {
-            const refinedAddress = await resolveAddressFromCoords(fresh.coords.latitude, fresh.coords.longitude);
-            if (isMounted && locationSelectionVersion.current === selectionVersion) {
+            const refinedAddress = await reverseGeocodeCoords(fresh.coords.latitude, fresh.coords.longitude);
+            if (locationSelectionVersion.current === selectionVersion) {
               setDeliveryLocation({
                 latitude: fresh.coords.latitude,
                 longitude: fresh.coords.longitude,
@@ -329,22 +237,22 @@ export default function HomeScreen({
             }
           }
         }).catch(() => {});
-
-      } catch (error) {
-        if (isMounted) {
-          const message = error.message || 'Unable to get your location. Please try again.';
-          setLocationError(message);
-        }
-      } finally {
-        if (isMounted) {
-          setIsLoadingLocation(false);
-          setIsLoadingAddress(false);
-        }
       }
-    };
+    } catch (error) {
+      const message = error.message || 'Unable to get your location. Please search your address manually.';
+      setLocationError(message);
+    } finally {
+      setIsLoadingLocation(false);
+      setIsLoadingAddress(false);
+    }
+  };
 
-    getCurrentLocation();
-    return () => { isMounted = false; };
+  useEffect(() => {
+    if (locationAttempt === 0 && deliveryLocation?.address && Number.isFinite(deliveryLocation.latitude)) {
+      setIsLoadingLocation(false);
+      return;
+    }
+    detectCurrentLocation({ closeModalOnSuccess: showLocationModal });
   }, [locationAttempt]);
 
   useEffect(() => {
@@ -462,20 +370,7 @@ export default function HomeScreen({
     setIsSearchingAddress(true);
     const timeoutId = setTimeout(async () => {
       try {
-        const params = new URLSearchParams({
-          format: 'jsonv2',
-          addressdetails: '1',
-          limit: '5',
-          q: query,
-        });
-        const response = await fetch(`https://nominatim.openstreetmap.org/search?${params}`, {
-          headers: {
-            'Accept-Language': 'en',
-            'User-Agent': 'BHAGIRA-WaterApp/1.0 (contact: support@bhagira.com)',
-          },
-        });
-        if (!response.ok) throw new Error(`Address lookup failed with status ${response.status}.`);
-        const results = await response.json();
+        const results = await searchAddresses(query);
         if (searchVersion !== addressSearchVersion.current) return;
         if (!Array.isArray(results) || results.length === 0) {
           setAddressSearchError('No matching address found. Try adding your area or city.');
@@ -529,6 +424,13 @@ export default function HomeScreen({
           message={addressSearchError}
           type="error"
           onDismiss={() => setAddressSearchError('')}
+        />
+      ) : null}
+      {locationError && !showLocationModal ? (
+        <Toast
+          message={locationError}
+          type="error"
+          onDismiss={() => setLocationError('')}
         />
       ) : null}
       <PullToRefreshScrollView
@@ -677,7 +579,16 @@ export default function HomeScreen({
           ) : null}
           {!isLoadingOffers && !offersError && !deliveryLocation ? (
             <View style={styles.offersState}>
-              <Text style={styles.offerStateText}>Allow location access or search for your address above to see nearby tank prices.</Text>
+              <Text style={styles.offerStateText}>
+                {locationError || 'Allow location access or search for your address above to see nearby tank prices.'}
+              </Text>
+              <Pressable
+                style={styles.retryLocationBtn}
+                onPress={() => setShowLocationModal(true)}
+              >
+                <Ionicons name="location-outline" size={15} color="#0284c7" style={{ marginRight: 5 }} />
+                <Text style={styles.retryLocationBtnText}>Set Delivery Location</Text>
+              </Pressable>
             </View>
           ) : null}
           {!isLoadingOffers && !offersError && deliveryLocation && nearbyOffers.length === 0 ? (
@@ -814,18 +725,24 @@ export default function HomeScreen({
             {/* Use Current Location Button */}
             <Pressable
               style={styles.useCurrentLocationCard}
-              onPress={() => {
-                setIsLoadingLocation(true);
-                setLocationAttempt((a) => a + 1);
-                setShowLocationModal(false);
-              }}
+              disabled={isLoadingLocation}
+              onPress={() => detectCurrentLocation({ closeModalOnSuccess: true })}
             >
               <Ionicons name="locate" size={20} color="#16a34a" style={{ marginRight: 10 }} />
-              <Text style={styles.useCurrentLocationText}>Use current location</Text>
+              <Text style={styles.useCurrentLocationText}>
+                {isLoadingLocation ? 'Detecting your location...' : 'Use current location'}
+              </Text>
               {isLoadingLocation ? (
                 <ActivityIndicator size="small" color="#16a34a" style={{ marginLeft: 'auto' }} />
               ) : null}
             </Pressable>
+
+            {locationError ? (
+              <View style={styles.modalLocationErrorBox}>
+                <Ionicons name="alert-circle" size={16} color="#dc2626" style={{ marginRight: 8, marginTop: 1 }} />
+                <Text style={styles.modalLocationErrorText}>{locationError}</Text>
+              </View>
+            ) : null}
 
             {/* Search Results / Suggestions */}
             {addressResults.length > 0 ? (
@@ -982,6 +899,40 @@ const styles = StyleSheet.create({
   useCurrentLocationText: {
     ...TYPOGRAPHY.buttonSmall,
     color: '#15803d',
+  },
+  modalLocationErrorBox: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    backgroundColor: '#fef2f2',
+    borderWidth: 1,
+    borderColor: '#fecaca',
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    marginBottom: 10,
+  },
+  modalLocationErrorText: {
+    flex: 1,
+    ...TYPOGRAPHY.caption,
+    fontSize: 12,
+    color: '#b91c1c',
+    lineHeight: 17,
+  },
+  retryLocationBtn: {
+    marginTop: 10,
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#e0f2fe',
+    borderWidth: 1,
+    borderColor: '#bae6fd',
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: 10,
+  },
+  retryLocationBtnText: {
+    ...TYPOGRAPHY.buttonSmall,
+    color: '#0284c7',
+    fontSize: 12.5,
   },
   modalResultsScroll: {
     maxHeight: 280,

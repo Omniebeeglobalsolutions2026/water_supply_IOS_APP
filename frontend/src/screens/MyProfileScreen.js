@@ -11,56 +11,18 @@ import {
   View,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import * as Location from 'expo-location';
 import ScreenHeader from '../components/ScreenHeader';
+import {
+  geocodeAddressText,
+  getCurrentDeviceCoordinates,
+  reverseGeocodeCoords,
+  searchAddresses,
+} from '../utils/locationHelper';
 import Toast from '../components/Toast';
 import { authApi, vendorApi } from '../authApi';
 import { TYPOGRAPHY } from '../theme/typography';
 
-async function resolveAddressFromCoords(latitude, longitude) {
-  // 1. Try native expo-location reverse geocoding
-  try {
-    if (Location && Location.reverseGeocodeAsync) {
-      const nativeResults = await Location.reverseGeocodeAsync({ latitude, longitude });
-      if (Array.isArray(nativeResults) && nativeResults.length > 0) {
-        const item = nativeResults[0];
-        const parts = [
-          item.name && item.name !== item.street ? item.name : null,
-          item.street,
-          item.subregion || item.district || item.city,
-          item.city && item.city !== (item.subregion || item.district) ? item.city : null,
-          item.region,
-          item.postalCode,
-        ].filter(Boolean);
-        const built = [...new Set(parts)].join(', ');
-        if (built && built.length > 3) return built;
-      }
-    }
-  } catch (err) {
-    console.warn('Native reverseGeocode error:', err);
-  }
 
-  // 2. Fallback to OpenStreetMap Nominatim reverse geocode
-  try {
-    const res = await fetch(
-      `https://nominatim.openstreetmap.org/reverse?format=jsonv2&addressdetails=1&zoom=18&lat=${encodeURIComponent(latitude)}&lon=${encodeURIComponent(longitude)}`,
-      {
-        headers: {
-          'Accept-Language': 'en',
-          'User-Agent': 'BHAGIRA-WaterApp/1.0 (contact: support@bhagira.com)',
-        },
-      }
-    );
-    if (res.ok) {
-      const data = await res.json();
-      if (data?.display_name) return data.display_name;
-    }
-  } catch (err) {
-    console.warn('Nominatim reverse geocode error:', err);
-  }
-
-  return `Location (${latitude.toFixed(4)}, ${longitude.toFixed(4)})`;
-}
 
 export default function MyProfileScreen({
   role = 'user',
@@ -174,19 +136,9 @@ export default function MyProfileScreen({
     setIsSearchingLocation(true);
     const timer = setTimeout(async () => {
       try {
-        const res = await fetch(
-          `https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1&limit=5&q=${encodeURIComponent(query)}`,
-          {
-            headers: {
-              'Accept-Language': 'en',
-              'User-Agent': 'BHAGIRA-WaterApp/1.0 (contact: support@bhagira.com)',
-            },
-          }
-        );
-        if (!res.ok) throw new Error('Search failed');
-        const results = await res.json();
+        const results = await searchAddresses(query);
         if (active) {
-          setLocationSuggestions(Array.isArray(results) ? results : []);
+          setLocationSuggestions(results);
         }
       } catch (e) {
         if (active) setLocationSuggestions([]);
@@ -205,50 +157,11 @@ export default function MyProfileScreen({
   const handleUseCurrentLocation = async () => {
     setIsLocating(true);
     try {
-      let coords = null;
-
-      // Check permission via expo-location
-      if (Location && Location.requestForegroundPermissionsAsync) {
-        try {
-          const { status } = await Location.requestForegroundPermissionsAsync();
-          if (status === 'granted') {
-            const loc = await Location.getCurrentPositionAsync({
-              accuracy: Location.Accuracy.Balanced,
-            });
-            if (loc?.coords) {
-              coords = loc.coords;
-            }
-          }
-        } catch (e) {
-          console.warn('expo-location error:', e);
-        }
-      }
-
-      // Web fallback if expo-location didn't return coords
-      if (!coords && Platform.OS === 'web' && typeof navigator !== 'undefined' && navigator.geolocation) {
-        coords = await new Promise((resolve) => {
-          navigator.geolocation.getCurrentPosition(
-            (pos) => resolve(pos.coords),
-            (err) => {
-              console.warn('HTML5 geolocation error:', err);
-              resolve(null);
-            },
-            { enableHighAccuracy: true, timeout: 10000, maximumAge: 30000 }
-          );
-        });
-      }
-
-      if (!coords) {
-        setToastMessage('Could not detect location. Please check browser/device permissions.');
-        setToastType('error');
-        return;
-      }
-
-      const { latitude, longitude } = coords;
+      const { latitude, longitude } = await getCurrentDeviceCoordinates();
       setBusinessCoordinates({ latitude, longitude });
 
       // Reverse geocode to readable address
-      const resolved = await resolveAddressFromCoords(latitude, longitude);
+      const resolved = await reverseGeocodeCoords(latitude, longitude);
       setBusinessAddress(resolved);
       setAddressSearchQuery(resolved);
       setSelectedHubAddress(resolved);
@@ -369,24 +282,13 @@ export default function MyProfileScreen({
         const trimmedAddress = businessAddress.trim();
         if (!coordsToSave || !Number.isFinite(coordsToSave.latitude) || !Number.isFinite(coordsToSave.longitude)) {
           try {
-            const res = await fetch(
-              `https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&q=${encodeURIComponent(trimmedAddress)}`,
-              {
-                headers: {
-                  'Accept-Language': 'en',
-                  'User-Agent': 'BHAGIRA-WaterApp/1.0 (contact: support@bhagira.com)',
-                },
-              }
-            );
-            if (res.ok) {
-              const geoResults = await res.json();
-              if (Array.isArray(geoResults) && geoResults[0]?.lat && geoResults[0]?.lon) {
-                coordsToSave = {
-                  latitude: parseFloat(geoResults[0].lat),
-                  longitude: parseFloat(geoResults[0].lon),
-                };
-                setBusinessCoordinates(coordsToSave);
-              }
+            const resolved = await geocodeAddressText(trimmedAddress);
+            if (resolved) {
+              coordsToSave = {
+                latitude: resolved.latitude,
+                longitude: resolved.longitude,
+              };
+              setBusinessCoordinates(coordsToSave);
             }
           } catch {}
         }

@@ -1,6 +1,12 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Ionicons } from '@expo/vector-icons';
-import * as Location from 'expo-location';
+import {
+  formatAddress,
+  geocodeAddressText,
+  getCurrentDeviceCoordinates,
+  reverseGeocodeCoords,
+  searchAddresses,
+} from '../utils/locationHelper';
 import { ActivityIndicator, Image, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import ScreenHeader from '../components/ScreenHeader';
 import Toast from '../components/Toast';
@@ -8,59 +14,7 @@ import { vendorApi } from '../authApi';
 import { TYPOGRAPHY, fontFamilies } from '../theme/typography';
 import ShareOrderModal from '../components/ShareOrderModal';
 
-function formatAddress(address = {}) {
-  const street = address.road || address.pedestrian || address.residential || address.footway;
-  const houseAndStreet = street ? [address.house_number, street].filter(Boolean).join(', ') : null;
-  const locality = address.neighbourhood || address.suburb || address.quarter;
-  const city = address.city || address.town || address.village || address.municipality;
-  return [...new Set([
-    houseAndStreet,
-    locality,
-    address.suburb,
-    city,
-    address.postcode,
-    address.state,
-    address.country,
-  ].filter(Boolean))].join(', ');
-}
 
-async function resolveAddressFromCoords(latitude, longitude) {
-  try {
-    const nativeResults = await Location.reverseGeocodeAsync({ latitude, longitude });
-    if (Array.isArray(nativeResults) && nativeResults.length > 0) {
-      const item = nativeResults[0];
-      const addressParts = [
-        item.name && item.name !== item.street ? item.name : null,
-        item.street,
-        item.subregion || item.district || item.city,
-        item.city && item.city !== (item.subregion || item.district) ? item.city : null,
-        item.region,
-        item.postalCode,
-      ].filter(Boolean);
-      const built = [...new Set(addressParts)].join(', ');
-      if (built && built.length > 3) return built;
-    }
-  } catch {}
-
-  try {
-    const response = await fetch(
-      `https://nominatim.openstreetmap.org/reverse?format=jsonv2&addressdetails=1&zoom=18&lat=${encodeURIComponent(latitude)}&lon=${encodeURIComponent(longitude)}`,
-      {
-        headers: {
-          'Accept-Language': 'en',
-          'User-Agent': 'BHAGIRA-WaterApp/1.0 (contact: support@bhagira.com)',
-        },
-      }
-    );
-    if (response.ok) {
-      const data = await response.json();
-      const addr = formatAddress(data.address) || data.display_name;
-      if (addr) return addr;
-    }
-  } catch {}
-
-  return `Location (${latitude.toFixed(4)}, ${longitude.toFixed(4)})`;
-}
 
 const tankerTruckImages = {
   100: require('../../assets/trucks/truck_100.png'),
@@ -206,22 +160,9 @@ export default function BookingScreen({
 
     const timer = setTimeout(async () => {
       try {
-        const params = new URLSearchParams({
-          format: 'jsonv2',
-          addressdetails: '1',
-          limit: '5',
-          q: query,
-        });
-        const res = await fetch(`https://nominatim.openstreetmap.org/search?${params}`, {
-          headers: {
-            'Accept-Language': 'en',
-            'User-Agent': 'BHAGIRA-WaterApp/1.0 (contact: support@bhagira.com)',
-          },
-        });
-        if (!res.ok) throw new Error('Search failed');
-        const results = await res.json();
+        const results = await searchAddresses(query);
         if (currentVersion === searchVersionRef.current) {
-          setAddressSuggestions(Array.isArray(results) ? results : []);
+          setAddressSuggestions(results);
         }
       } catch (err) {
         if (currentVersion === searchVersionRef.current) {
@@ -321,16 +262,10 @@ export default function BookingScreen({
   const handleUseCurrentLocation = async () => {
     setIsLocating(true);
     try {
-      const { status } = await Location.requestForegroundPermissionsAsync();
-      if (status !== 'granted') {
-        alert('Location permission is required to detect your current location.');
-        setIsLocating(false);
-        return;
-      }
-      const pos = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
-      const lat = pos.coords.latitude;
-      const lon = pos.coords.longitude;
-      const addr = await resolveAddressFromCoords(lat, lon);
+      const pos = await getCurrentDeviceCoordinates();
+      const lat = pos.latitude;
+      const lon = pos.longitude;
+      const addr = await reverseGeocodeCoords(lat, lon);
 
       if (isSameLocation(addr, lat, lon)) {
         setShowAddressModal(false);
@@ -360,7 +295,11 @@ export default function BookingScreen({
       }
       setActiveScreen('home');
     } catch (err) {
-      alert('Unable to get current location: ' + err.message);
+      if (showToast) {
+        showToast(err.message || 'Unable to get current location.', 'error');
+      } else {
+        setSummaryError(err.message || 'Unable to get current location.');
+      }
     } finally {
       setIsLocating(false);
     }
@@ -374,23 +313,10 @@ export default function BookingScreen({
     let lon = deliveryLocation?.longitude;
 
     try {
-      const params = new URLSearchParams({
-        format: 'jsonv2',
-        limit: '1',
-        q: newAddr,
-      });
-      const res = await fetch(`https://nominatim.openstreetmap.org/search?${params}`, {
-        headers: {
-          'Accept-Language': 'en',
-          'User-Agent': 'BHAGIRA-WaterApp/1.0 (contact: support@bhagira.com)',
-        },
-      });
-      if (res.ok) {
-        const results = await res.json();
-        if (results && results[0]) {
-          lat = Number(results[0].lat);
-          lon = Number(results[0].lon);
-        }
+      const resolved = await geocodeAddressText(newAddr);
+      if (resolved) {
+        lat = resolved.latitude;
+        lon = resolved.longitude;
       }
     } catch {}
 

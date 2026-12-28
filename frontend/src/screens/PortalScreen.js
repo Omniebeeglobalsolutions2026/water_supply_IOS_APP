@@ -6,6 +6,11 @@ import ScreenHeader from '../components/ScreenHeader';
 import PullToRefreshScrollView from '../components/PullToRefreshScrollView';
 import ShareOrderModal from '../components/ShareOrderModal';
 import { triggerHaptic } from '../utils/mobileNotifications';
+import {
+  getCurrentDeviceCoordinates,
+  reverseGeocodeCoords,
+  searchAddresses,
+} from '../utils/locationHelper';
 import Toast from '../components/Toast';
 import { vendorApi } from '../authApi';
 import { TYPOGRAPHY, fontFamilies } from '../theme/typography';
@@ -461,12 +466,7 @@ export default function PortalScreen({
     let active = true;
     const timer = setTimeout(async () => {
       try {
-        const response = await fetch(
-          `https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1&limit=5&q=${encodeURIComponent(query)}`,
-          { headers: { 'Accept-Language': 'en' } }
-        );
-        if (!response.ok) throw new Error(`Address search failed with status ${response.status}.`);
-        const results = await response.json();
+        const results = await searchAddresses(query);
         if (active) setLocationSuggestions(results);
       } catch (error) {
         if (active) setVendorDataError(error.message || 'Unable to search for that business address.');
@@ -477,6 +477,25 @@ export default function PortalScreen({
       clearTimeout(timer);
     };
   }, [locationQuery, selectedLocationAddress]);
+
+  const detectVendorLocation = async () => {
+    setIsSavingVendorData(true);
+    setVendorDataError('');
+    setVendorDataMessage('');
+    try {
+      const { latitude, longitude } = await getCurrentDeviceCoordinates();
+      const resolvedAddress = await reverseGeocodeCoords(latitude, longitude);
+      setLocationQuery(resolvedAddress);
+      setSelectedLocationAddress(resolvedAddress);
+      setLocationCoordinates({ latitude, longitude });
+      setLocationSuggestions([]);
+      setVendorDataMessage('Current GPS location detected. Tap Save business location to apply.');
+    } catch (error) {
+      setVendorDataError(error.message || 'Unable to detect your current location.');
+    } finally {
+      setIsSavingVendorData(false);
+    }
+  };
 
   const saveVendorLocation = async () => {
     if (!locationCoordinates || !locationQuery.trim()) {
@@ -1542,6 +1561,13 @@ export default function PortalScreen({
             </View>
             <Text style={styles.sectionTitle}>Business location</Text>
             <Text style={styles.fieldHint}>Choose the location where your tanks are available to customers.</Text>
+            <Pressable
+              style={[styles.vendorActionButton, { backgroundColor: '#E0F2FE', marginBottom: 10 }]}
+              disabled={isSavingVendorData}
+              onPress={detectVendorLocation}
+            >
+              <Text style={[styles.vendorActionText, { color: '#0751A8' }]}>Use current GPS location</Text>
+            </Pressable>
             <TextInput
               accessibilityLabel="Search business address"
               style={styles.vendorInput}
